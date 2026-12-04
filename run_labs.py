@@ -51,6 +51,8 @@ REQUIRED_PATHS = {
     'lab7': (
         DATA_DIR / 'voxceleb1_test' / 'wav',
         DATA_DIR / 'lab3_models' / 'lab3_model_0039.pth',
+        DATA_DIR / 'models' / 'baseline_v2_ap.model',
+        DATA_DIR / 'lists' / 'models.txt',
     ),
 }
 

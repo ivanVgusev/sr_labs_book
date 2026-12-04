@@ -1,9 +1,12 @@
 #!/usr/bin/env python
 
+import csv
 import os
 import random
+import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 LAB_DIR = Path(__file__).resolve().parent
@@ -28,6 +31,8 @@ from sklearn.cluster import (
 from common.voxceleb_paths import VOX1_TEST_WAV, require_voxceleb
 from lab3.ResNetBlocks import BasicBlock
 from lab3.exercises_blank import ResNet
+from LoadModel import load_model
+from ResNetSE34V2 import MainModel
 
 
 SAMPLE_RATE = 16000
@@ -63,37 +68,39 @@ def list_voxceleb_utts(base_path):
     return spk2utts
 
 
-def run_clustering(embeddings):
-    if CLUSTER_ALGO == 'kmeans':
-        model = KMeans(n_clusters=N_SPEAKERS, random_state=0)
-    elif CLUSTER_ALGO == 'agglo':
+def run_clustering(embeddings, n_speakers=N_SPEAKERS, algo=CLUSTER_ALGO,
+                   linkage='average', eps=DBSCAN_EPS, min_samples=DBSCAN_MIN_SAMPLES):
+    if algo == 'kmeans':
+        model = KMeans(n_clusters=n_speakers, random_state=0, n_init=10)
+    elif algo == 'agglo':
         try:
             model = AgglomerativeClustering(
-                n_clusters=N_SPEAKERS,
-                linkage='average',
+                n_clusters=n_speakers,
+                linkage=linkage,
                 metric='cosine',
             )
         except TypeError:
             model = AgglomerativeClustering(
-                n_clusters=N_SPEAKERS,
-                linkage='average',
+                n_clusters=n_speakers,
+                linkage=linkage,
                 affinity='cosine',
             )
-    elif CLUSTER_ALGO == 'spectral':
+    elif algo == 'spectral':
         model = SpectralClustering(
-            n_clusters=N_SPEAKERS,
+            n_clusters=n_speakers,
             assign_labels='kmeans',
             random_state=0,
             affinity='nearest_neighbors',
+            n_neighbors=min(10, len(embeddings) - 1),
         )
-    elif CLUSTER_ALGO == 'dbscan':
+    elif algo == 'dbscan':
         model = DBSCAN(
-            eps=DBSCAN_EPS,
-            min_samples=DBSCAN_MIN_SAMPLES,
+            eps=eps,
+            min_samples=min_samples,
             metric='cosine',
         )
     else:
-        raise ValueError('Unknown CLUSTER_ALGO')
+        raise ValueError(f'Unknown clustering algorithm: {algo}')
 
     return model.fit_predict(embeddings)
 
@@ -135,6 +142,73 @@ def merge_labels_to_segments(labels, starts, win_len, sample_rate):
         )
 
     return segments
+
+
+def extract_embeddings(model, signal, window_sec, step_sec, device):
+    win_len = int(window_sec * SAMPLE_RATE)
+    step = int(step_sec * SAMPLE_RATE)
+    if win_len <= 0 or step <= 0:
+        raise ValueError('Window and step must be positive.')
+    starts = list(range(0, max(1, len(signal) - win_len + 1), step))
+    frames = []
+    for start in starts:
+        chunk = signal[start:start + win_len]
+        if len(chunk) < win_len:
+            chunk = torch.nn.functional.pad(chunk, (0, win_len - len(chunk)))
+        frames.append(chunk)
+    frames = torch.stack(frames)
+    vectors = []
+    with torch.no_grad():
+        for index in range(0, len(frames), 64):
+            vectors.append(model(frames[index:index + 64].to(device)).cpu())
+    return torch.cat(vectors).numpy(), starts, win_len
+
+
+def write_rttm(path, segments, recording_id):
+    lines = [
+        f'SPEAKER {recording_id} 1 {start:.3f} {end - start:.3f} '
+        f'<NA> <NA> speaker_{label} <NA> <NA>'
+        for start, end, label in segments
+    ]
+    path.write_text('\n'.join(lines))
+
+
+def score_der(reference, hypothesis):
+    result = subprocess.run(
+        [sys.executable, str(LAB_DIR / 'score.py'), '-r', str(reference), '-s', str(hypothesis)],
+        cwd=LAB_DIR, check=True, capture_output=True, text=True,
+    )
+    match = re.search(r'\*\*\* OVERALL \*\*\*\s+([0-9.]+)', result.stdout)
+    if match is None:
+        raise ValueError(f'DER not found in score.py output:\n{result.stdout}')
+    return float(match.group(1))
+
+
+def make_recording(spk2utts, n_speakers, seed):
+    rng = random.Random(seed)
+    chosen = rng.sample(sorted(spk2utts), n_speakers)
+    turns = []
+    reference = []
+    position = 0.0
+    silence = torch.zeros(int(0.2 * SAMPLE_RATE))
+    for _ in range(N_TURNS_PER_SPK):
+        for label, speaker in enumerate(chosen):
+            path = rng.choice(sorted(spk2utts[speaker]))
+            wav, sample_rate = torchaudio.load(path)
+            if sample_rate != SAMPLE_RATE:
+                wav = torchaudio.functional.resample(wav, sample_rate, SAMPLE_RATE)
+            wav = wav.mean(dim=0)
+            length = int(TURN_SEC * SAMPLE_RATE)
+            if len(wav) < length:
+                wav = wav.tile(int(np.ceil(length / len(wav))))[:length]
+            else:
+                start = rng.randint(0, len(wav) - length)
+                wav = wav[start:start + length]
+            turns.extend((wav, silence))
+            reference.append((position, position + TURN_SEC, label))
+            position += TURN_SEC + len(silence) / SAMPLE_RATE
+    signal = torch.cat(turns)
+    return signal / (signal.abs().max() + 1e-9), reference
 
 
 require_voxceleb(VOX1_TEST_WAV)
@@ -241,30 +315,10 @@ model_state = {
 spk_model.load_state_dict(model_state)
 spk_model.to(device).eval()
 
-win_len = int(WINDOW_SEC * SAMPLE_RATE)
-step = int(STEP_SEC * SAMPLE_RATE)
-frames = []
-starts = []
-for start in range(0, max(1, len(waveform) - win_len + 1), step):
-    end = start + win_len
-    if end > len(waveform):
-        chunk = torch.zeros(win_len)
-        chunk[:len(waveform) - start] = waveform[start:]
-    else:
-        chunk = waveform[start:end]
-    frames.append(chunk.unsqueeze(0))
-    starts.append(start)
-
-frames = torch.stack(frames, dim=0)
-print('Total frames:', frames.shape[0])
-
-embeddings = []
-with torch.no_grad():
-    for index in range(0, len(frames), 64):
-        batch = frames[index:index + 64].to(device).squeeze(1)
-        embeddings.append(spk_model(batch).cpu())
-
-embeddings = torch.cat(embeddings, dim=0).numpy()
+embeddings, starts, win_len = extract_embeddings(
+    spk_model, waveform, WINDOW_SEC, STEP_SEC, device,
+)
+print('Total frames:', len(starts))
 print('Embedding tensor shape:', embeddings.shape)
 
 labels = run_clustering(embeddings)
@@ -315,3 +369,81 @@ subprocess.run(
 )
 
 plt.show()
+
+results_path = OUTPUT_DIR / 'experiment_results.csv'
+fields = ['experiment', 'extractor', 'speakers', 'window_s', 'step_s',
+          'clustering', 'setting', 'clusters_found', 'DER_percent']
+results = []
+
+
+def record(experiment, extractor, speakers, window_s, step_s, clustering,
+           setting, vectors, frame_starts, frame_len, reference, **cluster_kwargs):
+    cluster_labels = run_clustering(
+        vectors, n_speakers=speakers, algo=clustering, **cluster_kwargs,
+    )
+    hypothesis = merge_labels_to_segments(
+        cluster_labels, frame_starts, frame_len, SAMPLE_RATE,
+    )
+    with tempfile.TemporaryDirectory() as temp_dir:
+        hypothesis_path = Path(temp_dir) / 'hypothesis.rttm'
+        write_rttm(hypothesis_path, hypothesis, reference.stem.removesuffix('_ref'))
+        der = score_der(reference, hypothesis_path)
+    row = dict(
+        experiment=experiment, extractor=extractor, speakers=speakers,
+        window_s=window_s, step_s=step_s, clustering=clustering,
+        setting=setting, clusters_found=len(set(cluster_labels)),
+        DER_percent=der,
+    )
+    results.append(row)
+    with results_path.open('w', newline='') as file:
+        writer = csv.DictWriter(file, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(results)
+    print(row)
+
+
+record('default', 'lab3 ResNet', N_SPEAKERS, WINDOW_SEC, STEP_SEC,
+       CLUSTER_ALGO, 'average cosine', embeddings, starts, win_len, ref_rttm)
+
+baseline = MainModel(nOut=512, encoder_type='ASP', n_mels=64, log_input=True)
+with (DATA_DIR / 'lists' / 'models.txt').open() as file:
+    baseline = load_model(baseline, file.readlines(), save_path=DATA_DIR / 'models')
+baseline.to(device).eval()
+base_vectors, base_starts, base_len = extract_embeddings(
+    baseline, waveform, WINDOW_SEC, STEP_SEC, device,
+)
+record('extractor', 'original MainModel', N_SPEAKERS, WINDOW_SEC, STEP_SEC,
+       CLUSTER_ALGO, 'average cosine', base_vectors, base_starts, base_len, ref_rttm)
+del baseline
+
+for window_s, step_s in ((1.0, 0.25), (3.0, 0.75)):
+    vectors, frame_starts, frame_len = extract_embeddings(
+        spk_model, waveform, window_s, step_s, device,
+    )
+    record('window', 'lab3 ResNet', N_SPEAKERS, window_s, step_s,
+           CLUSTER_ALGO, 'average cosine', vectors, frame_starts, frame_len, ref_rttm)
+
+for speakers in (2, 4):
+    signal, reference_segments = make_recording(spk2utts, speakers, seed=42)
+    recording_path = OUTPUT_DIR / f'synth_audio_{speakers}spk.wav'
+    torchaudio.save(recording_path, signal.unsqueeze(0), SAMPLE_RATE)
+    reference_path = recording_path.with_name(recording_path.stem + '_ref.rttm')
+    write_rttm(reference_path, reference_segments, recording_path.stem)
+    vectors, frame_starts, frame_len = extract_embeddings(
+        spk_model, signal, WINDOW_SEC, STEP_SEC, device,
+    )
+    record('speakers', 'lab3 ResNet', speakers, WINDOW_SEC, STEP_SEC,
+           CLUSTER_ALGO, 'average cosine', vectors, frame_starts, frame_len, reference_path)
+
+for algo, setting, options in (
+    ('kmeans', 'k=3', {}),
+    ('agglo', 'complete cosine', {'linkage': 'complete'}),
+    ('spectral', 'nearest neighbors', {}),
+    ('dbscan', 'eps=0.4, min_samples=3', {'eps': 0.4, 'min_samples': 3}),
+    ('dbscan', 'eps=0.6, min_samples=3', {'eps': 0.6, 'min_samples': 3}),
+    ('dbscan', 'eps=0.8, min_samples=3', {'eps': 0.8, 'min_samples': 3}),
+):
+    record('clustering', 'lab3 ResNet', N_SPEAKERS, WINDOW_SEC, STEP_SEC,
+           algo, setting, embeddings, starts, win_len, ref_rttm, **options)
+
+print(f'Experiment results saved to: {results_path}')
