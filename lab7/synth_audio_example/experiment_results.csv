@@ -1,0 +1,13 @@
+experiment,extractor,speakers,window_s,step_s,clustering,setting,clusters_found,DER_percent
+default,lab3 ResNet,3,2.0,0.5,agglo,average cosine,3,25.37
+extractor,original MainModel,3,2.0,0.5,agglo,average cosine,3,15.74
+window,lab3 ResNet,3,1.0,0.25,agglo,average cosine,3,11.76
+window,lab3 ResNet,3,3.0,0.75,agglo,average cosine,3,51.76
+speakers,lab3 ResNet,2,2.0,0.5,agglo,average cosine,2,43.06
+speakers,lab3 ResNet,4,2.0,0.5,agglo,average cosine,4,35.83
+clustering,lab3 ResNet,3,2.0,0.5,kmeans,k=3,3,19.63
+clustering,lab3 ResNet,3,2.0,0.5,agglo,complete cosine,3,43.15
+clustering,lab3 ResNet,3,2.0,0.5,spectral,nearest neighbors,3,29.81
+clustering,lab3 ResNet,3,2.0,0.5,dbscan,"eps=0.4, min_samples=3",6,72.59
+clustering,lab3 ResNet,3,2.0,0.5,dbscan,"eps=0.6, min_samples=3",1,72.59
+clustering,lab3 ResNet,3,2.0,0.5,dbscan,"eps=0.8, min_samples=3",1,72.59
