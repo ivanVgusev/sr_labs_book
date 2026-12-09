@@ -43,8 +43,7 @@ from exercises_blank import (
     s_norm,
     train_calibration,
 )
-from LoadModel import load_model
-from ResNetSE34V2 import MainModel
+from lab3_model import load_lab3_model
 
 
 CACHE_DIR = DATA_DIR / 'lab5_cache'
@@ -89,17 +88,7 @@ run_voxceleb_convert(
 )
 
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-model = MainModel()
-
-with open(DATA_DIR / 'lists' / 'models.txt', 'r') as file:
-    model_urls = file.readlines()
-
-model = load_model(
-    model,
-    model_urls,
-    save_path=DATA_DIR / 'models',
-    device=device,
-).to(device).eval()
+model = load_lab3_model(device)
 print(f'Device: {device}')
 
 with open(VOX1_VERI_TEST2, 'r') as file:
@@ -125,7 +114,7 @@ test_loader = DataLoader(
     num_workers=num_workers,
 )
 features_out_of_domain = load_or_extract_features(
-    'test_clean_features.pth',
+    'lab3_test_clean_features.pth',
     model,
     test_loader,
 )
@@ -143,7 +132,7 @@ test_loader = DataLoader(
     num_workers=num_workers,
 )
 features_in_domain = load_or_extract_features(
-    'test_mp3_features.pth',
+    'lab3_test_mp3_features.pth',
     model,
     test_loader,
 )
@@ -176,7 +165,7 @@ adaptation_loader = DataLoader(
     num_workers=num_workers,
 )
 adaptation_features = load_or_extract_features(
-    'dev_mp3_features.pth',
+    'lab3_dev_mp3_features.pth',
     model,
     adaptation_loader,
 )
@@ -215,7 +204,7 @@ calibration_loader = DataLoader(
     num_workers=num_workers,
 )
 calibration_features = load_or_extract_features(
-    'dev_clean_features.pth',
+    'lab3_dev_clean_features.pth',
     model,
     calibration_loader,
 )
@@ -293,7 +282,7 @@ print(f'Calibration: score -> {weight:.4f} * score + {bias:.4f}')
 
 checkpoint_dir = DATA_DIR / 'lab5_models'
 checkpoint_dir.mkdir(parents=True, exist_ok=True)
-checkpoint_path = checkpoint_dir / 'lab5_calibration.pth'
+checkpoint_path = checkpoint_dir / 'lab5_lab3_calibration.pth'
 torch.save(
     {
         'model': calibration_model.state_dict(),
