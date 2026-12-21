@@ -136,12 +136,16 @@ def validate_manifest(manifest):
             if trial['left'] == trial['right'] or trial['label'] != int(speakers[trial['left']] == speakers[trial['right']]):
                 raise ValueError(f'Некорректная trial pair: {split}')
     for kind, pools in manifest.get('resources', {}).items():
-        seen = set()
+        seen, seen_sources = set(), set()
         for split, resources in pools.items():
             hashes = {resource['sha256'] for resource in resources}
             if seen.intersection(hashes):
                 raise ValueError(f'Пересечение ресурсов {kind}: {split}')
             seen.update(hashes)
+            sources = {resource.get('source_id', resource['path']) for resource in resources}
+            if seen_sources.intersection(sources):
+                raise ValueError(f'Пересечение исходных записей ресурсов {kind}: {split}')
+            seen_sources.update(sources)
 
 
 def load_manifest(config):
@@ -168,18 +172,28 @@ def resource_pools(config):
         paths = sorted(root.rglob('*.wav')) if root.is_dir() else []
         if kind == 'noise':
             paths = [path for path in paths if path.relative_to(root).parts[0] in config['augmentation']['noise_categories']]
-            if any(len(path.relative_to(root).parts) != 3 for path in paths):
-                raise ValueError('Требуется исходный MUSAN, не musan_split с фрагментами одного файла')
+            if any(len(path.relative_to(root).parts) not in {3, 4} for path in paths):
+                raise ValueError('Ожидается MUSAN category/subset/file.wav или musan_split category/subset/source/chunk.wav')
         if not paths:
             raise FileNotFoundError(f'Нет аудиоресурсов {kind}: {root}')
-        resources = [{'path': str(path.resolve()), **inspect_audio(
-            path, config['protocol']['sample_rate'], config['augmentation']['minimum_rms'])} for path in paths]
+        resources = []
+        groups = defaultdict(list)
+        for path in paths:
+            relative = path.relative_to(root)
+            source = relative.parent if kind == 'noise' and len(relative.parts) == 4 else relative.with_suffix('')
+            resource = {'path': str(path.resolve()), 'source_id': source.as_posix(), **inspect_audio(
+                path, config['protocol']['sample_rate'], config['augmentation']['minimum_rms'])}
+            resources.append(resource)
+            groups[resource['source_id']].append(resource)
         if len({r['sha256'] for r in resources}) != len(resources):
             raise ValueError(f'Дублирующиеся исходные ресурсы: {kind}')
-        rng.shuffle(resources)
-        first = int(len(resources) * config['augmentation']['resource_fractions'][0])
-        second = first + int(len(resources) * config['augmentation']['resource_fractions'][1])
-        pools = dict(zip(['train', 'validation', 'test'], [resources[:first], resources[first:second], resources[second:]]))
+        sources = sorted(groups)
+        rng.shuffle(sources)
+        first = int(len(sources) * config['augmentation']['resource_fractions'][0])
+        second = first + int(len(sources) * config['augmentation']['resource_fractions'][1])
+        pools = {split: [resource for source in selected for resource in groups[source]]
+                 for split, selected in zip(['train', 'validation', 'test'],
+                                            [sources[:first], sources[first:second], sources[second:]])}
         if any(not pool for pool in pools.values()):
             raise ValueError(f'Недостаточно файлов для разделения ресурсов: {kind}')
         result[kind] = pools

@@ -2,7 +2,7 @@ paths:
   dev: common:VOX1_DEV_WAV
   test: common:VOX1_TEST_WAV
   trials: common:VOX1_VERI_TEST2
-  musan: ../data/musan
+  musan: ../data/musan_split
   rir: ../data/RIRS_NOISES/simulated_rirs
   weights: ../data/models/baseline_v2_ap.model
   splits: data/splits/vox1-o-v1
