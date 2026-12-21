@@ -1,0 +1,77 @@
+# Speaker embedding enhancement
+
+Адаптация опубликованной vMF-PL и исследование степенного семейства loss на VoxCeleb1. ResNetSE34V2-512 заморожена. Обучаются только одинаковые residual MLP с MSE, vMF-PL и alpha 0.25/0.5/0.75. Измеренных результатов на корпусе пока нет
+
+## Окружение
+
+Целевой сервер: Linux, GTX 1080 Ti, Python 3.10 или 3.11. Создайте отдельное окружение внутри этого проекта:
+
+```bash
+cd speaker-verification
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu126
+python -m pip install -r requirements.txt
+python check_environment.py --device cuda
+python -m pytest tests -q
+```
+
+Для CPU установите ту же пару torch/torchaudio из CPU-индекса вместо cu126. AMP не используется. CUDA-драйвер должен поддерживать выбранный runtime. [Матрица PyTorch](https://dev-discuss.pytorch.org/t/cuda-toolkit-version-and-architecture-support-update-maxwell-and-pascal-architecture-support-removed-in-cuda-12-8-and-12-9-builds/3128) предупреждает об отсутствии Pascal в cu128/cu129 сборках 2.8; cu126 выбрана намеренно. [Команды установки](https://pytorch.org/get-started/previous-versions/)
+
+## Данные и конфигурация
+
+Все параметры находятся в config.yaml. Пути dev/test/trials читаются из существующего common/voxceleb_paths.py; остальные пути относительно config.yaml. Укажите MUSAN и simulated_rirs, не изменяя лабораторные файлы. Нужен исходный MUSAN, а не musan_split. Аудио должно быть mono 16 kHz. Ничего автоматически не скачивается
+
+Источники архивов и математическое обоснование приведены в MILESTONE_1.md. Для настоящего Test подтвердите источник обучения именно baseline_v2_ap.model и задайте resnet.source_training_verified: true до подготовки кеша и обучения. Это подтверждение не подменяется историей другой модели lab3
+
+Train/Validation разделяются по дикторам dev (10% в Validation, seed 42); официальные test-пары остаются неизменными. MUSAN/RIR разделяются по исходным файлам 80/10/10. Сохраняются SHA256, источники и параметры каждого искажения. Качество данных проверяется до записи manifest. Аугментации создаются потоково при извлечении: сохранение всех noisy WAV не требуется. data/noisy оставлена для явного экспорта через augmentation.save_audio
+
+```bash
+python make_splits.py
+python extract_embeddings.py --split train --device cuda
+python extract_embeddings.py --split validation --device cuda
+python train.py --experiment vox1-alpha-v1 --loss mse --seed 42
+```
+
+Сначала выполните короткий запуск с отдельными config и experiment: задайте epochs=1. После его проверки создайте окончательный config до начала общего эксперимента. Короткий запуск использует настоящие training/validation данные, не Test. Тесты pipeline используют искусственное аудио только во временных каталогах
+
+```bash
+python train.py --experiment vox1-alpha-v1
+```
+
+Команда последовательно обучает пять MLP по трём seeds. Уже существующий запуск защищён от перезаписи. Если первый seed был запущен отдельно, для продолжения общей серии используйте --resume: завершённые запуски будут пропущены
+
+```bash
+python train.py --experiment vox1-alpha-v1 --resume
+python extract_embeddings.py --split train --resume
+```
+
+Прерывание сохраняет последний завершённый epoch; повторяется только незавершённая эпоха. В checkpoints/<experiment>/<loss>_seed<seed>/ находятся best.pt, last.pt, config.json, environment.json, history.json и status.json. Новые конфигурации требуют нового experiment. Изменение кода или extraction-конфигурации требует нового кеша и эксперимента; старые данные не удаляются
+
+## Оценка
+
+После завершения обучения всех seeds:
+
+```bash
+python extract_embeddings.py --split test --device cuda
+python evaluate.py --experiment vox1-alpha-v1
+python -m jupyterlab results.ipynb
+```
+
+В ноутбуке укажите EXPERIMENT. Он загружает ResNet и Test, получает или использует кеш, загружает checkpoint через общую оценку и строит таблицы и графики. Обучения в ноутбуке нет. Повторный запуск использует сохранённую совместимую оценку. Файлы summary.csv, individual.csv и evaluation.json находятся в results/<experiment>/
+
+EER измеряется в долях, в таблицах выводится в процентах. Класс 1=same. Интерполяция ROC учитывает одинаковые scores. Clean-Noisy всегда использует clean слева и degraded справа исходного trial. Реверберация выделена в отдельное условие; по умолчанию reverb+noise выключено. Early stopping использует среднее validation EER по четырём noise-only SNR; clean EER тоже сохраняется
+
+Mean и sample std отражают три training seeds, не доверительный интервал по популяции дикторов. Bootstrap с учётом зависимых пар не реализован; небольшие изменения EER сами по себе не доказывают улучшение
+
+## Структура и допущения
+
+- make_splits.py, augmentation.py: проверка данных, manifest, шум и RIR
+- extract_embeddings.py, dataset.py: замороженная ResNet, возобновляемый mmap-кеш и clean/degraded пары
+- model.py, losses.py: три pre-norm residual-блока 512/1024/512 и функции потерь
+- train.py, evaluate.py: обучение, checkpoint, общие trials, ROC/EER/AUC и таблицы
+- project.py, check_environment.py: общая конфигурация, хеши, воспроизводимость и проверка сервера
+- results.ipynb: финальный анализ; tests/: автоматические проверки
+
+Вход и выход MLP нормализованы. Порядок блока LN -> Linear -> SiLU -> Linear -> residual выбран явно, поскольку статья раскрывает архитектуру неполностью. Используются полные utterances, не авторские короткие сегменты. Стандартная MSE усредняет координаты; alpha=1 соответствует 512*MSE+eps-1. Loss не масштабируется скрыто, lr одинаков. Log-loss является опубликованной аппроксимацией, не точным профилем vMF на всей сфере. Изменения корпуса, размерности, предобработки и обучения не позволяют заявлять точное воспроизведение статьи

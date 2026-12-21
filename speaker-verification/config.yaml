@@ -1,0 +1,50 @@
+paths:
+  dev: common:VOX1_DEV_WAV
+  test: common:VOX1_TEST_WAV
+  trials: common:VOX1_VERI_TEST2
+  musan: ../data/musan
+  rir: ../data/RIRS_NOISES/simulated_rirs
+  weights: ../data/models/baseline_v2_ap.model
+  splits: data/splits/vox1-o-v1
+  embeddings: data/embeddings/vox1-o-v1
+  checkpoints: checkpoints
+  results: results
+protocol:
+  split_seed: 42
+  validation_fraction: 0.1
+  validation_pairs_per_class: 5000
+  official_test_speakers: 40
+  sample_rate: 16000
+augmentation:
+  version: 1
+  seed: 12345
+  snr_db: [20, 10, 5, 0]
+  noise_categories: [noise, music]
+  minimum_rms: 0.000001
+  snr_tolerance_db: 0.01
+  resource_fractions: [0.8, 0.1, 0.1]
+  reverb: true
+  combined_reverb_noise: false
+resnet:
+  dimension: 512
+  encoder: ASP
+  n_mels: 64
+  maximum_seconds: null
+  source_training_verified: false
+model:
+  blocks: 3
+  hidden_multiplier: 2
+  normalization_epsilon: 0.000000000001
+loss:
+  epsilon: 0.000001
+  alphas: [0.25, 0.5, 0.75]
+training:
+  seeds: [42, 43, 44]
+  batch_size: 256
+  learning_rate: 0.001
+  weight_decay: 0.01
+  epochs: 50
+  patience: 5
+  device: auto
+  workers: 0
+  validation_batch_size: 1024

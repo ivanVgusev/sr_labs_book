@@ -1,0 +1,9 @@
+.venv/
+data/splits/*/
+data/noisy/*
+data/embeddings/*
+checkpoints/*/
+results/*/
+__pycache__/
+.pytest_cache/
+.ipynb_checkpoints/
