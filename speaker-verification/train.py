@@ -1,3 +1,9 @@
+"""Этап 3: обучить MLP восстанавливать clean-эмбеддинг из degraded-эмбеддинга.
+
+Один train_run соответствует одной паре loss/seed. Точка входа последовательно
+перебирает всю серию; Validation выбирает лучший checkpoint, Test не читается.
+"""
+
 import argparse
 import fcntl
 import os
@@ -16,6 +22,7 @@ from project import ROOT, choose_device, code_version, load_config, read_json, r
 
 
 def save_checkpoint(path, checkpoint):
+    """Заменить checkpoint атомарно: сбой записи не должен повредить старый файл."""
     temporary = path.with_suffix('.tmp')
     torch.save(checkpoint, temporary)
     with temporary.open('rb') as stream:
@@ -24,6 +31,7 @@ def save_checkpoint(path, checkpoint):
 
 
 def train_run(config, experiment, loss_name, seed, train_store, validation_store, resume=False):
+    """Обучить одну MLP; resume восстанавливает последнюю завершённую эпоху."""
     if Path(experiment).name != experiment or not experiment:
         raise ValueError('experiment должен быть именем каталога')
     if loss_name not in configurations(config) or seed not in config['training']['seeds']:
@@ -57,6 +65,8 @@ def train_run(config, experiment, loss_name, seed, train_store, validation_store
         best_model = None
         last_path = run / 'last.pt'
         data_signature = {'train': train_store.fingerprint, 'validation': validation_store.fingerprint}
+        # Resume допустим только при тех же коде, данных и конфигурации.
+        # Восстанавливаем также optimizer и счётчик early stopping, а не только веса MLP.
         if resume and last_path.exists():
             checkpoint = torch.load(last_path, map_location='cpu', weights_only=True)
             if checkpoint['config'] != config or checkpoint['data'] != data_signature or checkpoint['code_version'] != code_version() or checkpoint['extraction'] != train_store.metadata['signature']:
@@ -81,6 +91,7 @@ def train_run(config, experiment, loss_name, seed, train_store, validation_store
             for epoch in range(first_epoch, config['training']['epochs']):
                 if stale >= config['training']['patience']:
                     break
+                # Seed зависит от номера эпохи, поэтому её повтор после сбоя воспроизводим.
                 generator = torch.Generator().manual_seed(seed + epoch)
                 loader = DataLoader(dataset, batch_size=config['training']['batch_size'], shuffle=True,
                                     num_workers=config['training']['workers'], generator=generator,
@@ -100,6 +111,8 @@ def train_run(config, experiment, loss_name, seed, train_store, validation_store
                     total_loss += loss.item() * len(noisy)
                 validation = evaluate_model(validation_store, model, validation_store.manifest['trials']['validation'],
                                             device, config['training']['validation_batch_size'])
+                # Лучшую модель выбираем по среднему EER noise-only SNR на Validation.
+                # Отрицательный log-loss допустим; критерием остановки служит EER, не loss.
                 validation_eer = float(np.mean([validation[name]['eer'] for name in validation_conditions]))
                 with torch.inference_mode():
                     validation_loss = 0.
@@ -123,6 +136,7 @@ def train_run(config, experiment, loss_name, seed, train_store, validation_store
                               'manifest': train_store.manifest['fingerprint'], 'extraction': train_store.metadata['signature'],
                               'code_version': code_version()}
                 require_space(run, 150 * 1024 * 1024)
+                # last.pt нужен для продолжения, best.pt для финальной оценки.
                 save_checkpoint(last_path, checkpoint)
                 if improved:
                     save_checkpoint(run / 'best.pt', checkpoint)

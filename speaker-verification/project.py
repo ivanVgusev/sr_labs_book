@@ -1,3 +1,9 @@
+"""Общие правила pipeline: конфигурация, воспроизводимость и целостность файлов.
+
+Пути разрешаются относительно YAML. Хеши связывают код, данные и артефакты,
+чтобы повторный запуск не смешивал результаты разных конфигураций.
+"""
+
 import hashlib
 import importlib.util
 import json
@@ -46,6 +52,7 @@ def write_json(path, value, replace=False):
 
 
 def load_config(path=ROOT / 'config.yaml'):
+    """Разрешить пути из YAML/common и отклонить параметры вне принятого протокола."""
     path = Path(path).resolve()
     with path.open(encoding='utf-8') as stream:
         config = yaml.safe_load(stream)
@@ -86,6 +93,7 @@ def load_config(path=ROOT / 'config.yaml'):
 
 
 def code_version():
+    """Хешировать Python-файлы целиком: комментарии тоже меняют версию артефактов."""
     return digest({path.name: file_hash(path) for path in sorted(ROOT.glob('*.py'))})
 
 
@@ -119,6 +127,7 @@ def require_space(directory, needed):
 
 
 def conditions(config):
+    """Задать единый порядок clean/degraded условий для кеша, обучения и оценки."""
     names = ['clean'] + [f'noise_{snr:g}' for snr in config['augmentation']['snr_db']]
     if config['augmentation']['reverb']:
         names.append('reverb')

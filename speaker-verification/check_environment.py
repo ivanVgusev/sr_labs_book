@@ -1,3 +1,9 @@
+"""Предварительная проверка сервера перед подготовкой реальных данных.
+
+Проверяет устройство и настоящий forward ResNet, показывает наличие путей.
+Полную проверку содержимого корпусов выполняет make_splits.py, не этот скрипт.
+"""
+
 import argparse
 import os
 import platform
@@ -12,6 +18,7 @@ from project import ROOT, choose_device, load_config, seed_everything
 
 
 def check_environment(config, device_name=None):
+    """Проверить выполнение на устройстве; наличие каталога ещё не означает валидность WAV."""
     seed_everything(config['protocol']['split_seed'])
     device = choose_device(device_name or config['training']['device'])
     print(f'Python {platform.python_version()}, PyTorch {torch.__version__}, torchaudio {torchaudio.__version__}')

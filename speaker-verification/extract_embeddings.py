@@ -1,3 +1,9 @@
+"""Этап 2: превратить WAV в кеш нормализованных векторов ResNet.
+
+ResNet заморожена. Для каждой записи сохраняются clean и все degraded views.
+Во время обучения MLP используются эти векторы, повторный проход WAV не нужен.
+"""
+
 import argparse
 import fcntl
 import importlib
@@ -15,6 +21,7 @@ from project import ROOT, choose_device, code_version, conditions, digest, file_
 
 
 def load_resnet(config, device):
+    """Загрузить именно lab4 ResNet с полным совпадением весов и отключить обучение."""
     path = Path(config['paths']['weights'])
     if not path.is_file():
         raise FileNotFoundError(f'Нет весов ResNet: {path}')
@@ -32,6 +39,7 @@ def load_resnet(config, device):
 
 
 def extraction_signature(config, manifest):
+    """Описать всё, что влияет на численные значения кешированных эмбеддингов."""
     laboratory = ROOT.parent / 'lab4'
     return {'manifest': manifest['fingerprint'], 'resnet': {key: value for key, value in config['resnet'].items() if key != 'source_training_verified'},
             'weights_sha256': file_hash(config['paths']['weights']),
@@ -43,6 +51,7 @@ def extraction_signature(config, manifest):
 
 
 def _extract_split(config, split, resume=False, device_name=None):
+    """Использовать готовый кеш или дописать его с последней подтверждённой записи."""
     manifest = load_manifest(config)
     if config['resnet']['maximum_seconds'] is not None:
         raise ValueError('Этот протокол использует полную запись; maximum_seconds должен быть null')
@@ -59,6 +68,7 @@ def _extract_split(config, split, resume=False, device_name=None):
         return
     records = manifest['records'][split]
     names = conditions(config)
+    # Одна строка содержит все условия одной записи, последняя ось имеет размер 512.
     shape = (len(records), len(names), config['resnet']['dimension'])
     progress_path = directory / 'progress.json'
     if directory.exists():
@@ -96,6 +106,8 @@ def _extract_split(config, split, resume=False, device_name=None):
                         raise ValueError(f'Некорректный эмбеддинг: {record["id"]}, {name}')
                     embeddings[index, names.index(name)] = F.normalize(embedding, dim=-1).cpu().numpy()[0]
                     view_metadata[name] = metadata
+                # Сначала сохраняем векторы и журнал, затем подтверждаем прогресс записи.
+                # При сбое незавершённая запись будет вычислена повторно целиком.
                 embeddings.flush()
                 journal.write(json.dumps({'id': record['id'], 'views': view_metadata}) + '\n')
                 journal.flush()
@@ -103,6 +115,7 @@ def _extract_split(config, split, resume=False, device_name=None):
                 write_json(progress_path, {'signature': signature, 'completed': index + 1}, replace=True)
                 if (index + 1) % 100 == 0:
                     print(f'{split}: {index + 1}/{len(records)}')
+    # metadata.json появляется только у полностью готового кеша.
     write_json(metadata_path, {'signature': signature, 'ids': [record['id'] for record in records],
                                'conditions': names, 'shape': list(shape),
                                'embeddings_sha256': file_hash(directory / 'embeddings.npy'),
@@ -112,6 +125,7 @@ def _extract_split(config, split, resume=False, device_name=None):
 
 
 def extract_split(config, split, resume=False, device_name=None):
+    """Заблокировать выбранный split от параллельной записи и запустить извлечение."""
     if split not in {'train', 'validation', 'test'}:
         raise ValueError('Неизвестный split')
     directory = Path(config['paths']['embeddings'])

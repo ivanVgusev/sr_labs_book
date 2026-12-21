@@ -1,3 +1,9 @@
+"""Чтение проверенного кеша и формирование пар degraded/clean для MLP.
+
+Оси embeddings.npy: [запись, условие искажения, координата эмбеддинга].
+Порядок ID и условий берётся из metadata, а не угадывается по индексу.
+"""
+
 from pathlib import Path
 
 import numpy as np
@@ -9,6 +15,7 @@ from project import conditions, file_hash, read_json
 
 
 class EmbeddingStore:
+    """Проверенный mmap-кеш: массив читается с диска без полной загрузки в RAM."""
     def __init__(self, config, split):
         self.manifest = load_manifest(config)
         directory = Path(config['paths']['embeddings']) / split
@@ -40,6 +47,7 @@ class EmbeddingStore:
 
 
 class EmbeddingPairs(Dataset):
+    """Все degraded views одной записи обучаются на её собственном clean-векторе."""
     def __init__(self, store):
         self.store = store
         self.views = [name for name in store.conditions if name != 'clean']
@@ -50,6 +58,7 @@ class EmbeddingPairs(Dataset):
         return len(self.store.ids) * len(self.views)
 
     def __getitem__(self, index):
+        # Линейный индекс разворачивается в запись и вариант искажения этой же записи.
         record_index, condition_index = divmod(index, len(self.views))
         noisy = self.store.condition(self.views[condition_index])[record_index]
         clean = self.store.condition('clean')[record_index]

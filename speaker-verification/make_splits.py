@@ -1,3 +1,9 @@
+"""Этап 1: проверить реальное аудио и зафиксировать воспроизводимый протокол.
+
+Manifest связывает записи, trials и планы искажений; последующие этапы читают
+его вместо повторного случайного выбора данных. Исходные WAV не изменяются.
+"""
+
 import argparse
 import math
 import random
@@ -11,6 +17,7 @@ from project import conditions, digest, file_hash, load_config, read_json, write
 
 
 def inspect_audio(path, sample_rate, minimum_rms):
+    """Проверить mono/sample rate/энергию и вернуть характеристики с SHA256."""
     info = sf.info(str(path))
     if info.samplerate != sample_rate or info.channels != 1 or info.frames < 2:
         raise ValueError(f'Требуются непустое mono и {sample_rate} Hz: {path}')
@@ -45,6 +52,7 @@ def scan_corpus(root, config):
 
 
 def read_trials(path, records):
+    """Проверить официальные пары: известные ID, верные метки, отсутствие дублей."""
     by_id = {record['id']: record for record in records}
     trials, seen = [], set()
     with Path(path).open(encoding='utf-8') as stream:
@@ -68,6 +76,7 @@ def read_trials(path, records):
 
 
 def validation_trials(records, pairs_per_class, seed):
+    """Создать фиксированные same/different пары только из Validation."""
     grouped = defaultdict(list)
     for record in records:
         grouped[record['speaker']].append(record['id'])
@@ -95,6 +104,7 @@ def validation_trials(records, pairs_per_class, seed):
 
 
 def validate_manifest(manifest):
+    """Отклонить утечки дикторов, записей и шумовых источников между выборками."""
     all_ids, all_speakers, all_hashes = set(), set(), set()
     for split in ['train', 'validation', 'test']:
         records = manifest['records'][split]
@@ -149,6 +159,7 @@ def validate_manifest(manifest):
 
 
 def load_manifest(config):
+    """Загрузить manifest, проверив его хеш и совместимость текущего YAML."""
     path = Path(config['paths']['splits']) / 'manifest.json'
     manifest = read_json(path)
     saved_hash = manifest.pop('fingerprint')
@@ -163,6 +174,7 @@ def load_manifest(config):
 
 
 def resource_pools(config):
+    """Разделить MUSAN/RIR по исходным записям, сохраняя фрагменты вместе."""
     rng = random.Random(config['protocol']['split_seed'])
     result = {}
     for kind, root_name in [('noise', 'musan'), ('rir', 'rir')]:
@@ -176,6 +188,7 @@ def resource_pools(config):
                 raise ValueError('Ожидается MUSAN category/subset/file.wav или musan_split category/subset/source/chunk.wav')
         if not paths:
             raise FileNotFoundError(f'Нет аудиоресурсов {kind}: {root}')
+        # source_id обозначает исходную запись, а не отдельный фрагмент musan_split.
         resources = []
         groups = defaultdict(list)
         for path in paths:
@@ -187,6 +200,8 @@ def resource_pools(config):
             groups[resource['source_id']].append(resource)
         if len({r['sha256'] for r in resources}) != len(resources):
             raise ValueError(f'Дублирующиеся исходные ресурсы: {kind}')
+        # Сначала делим источники 80/10/10, затем раскрываем их фрагменты.
+        # Иначе перекрывающиеся фрагменты одной записи могут попасть в разные split.
         sources = sorted(groups)
         rng.shuffle(sources)
         first = int(len(sources) * config['augmentation']['resource_fractions'][0])
@@ -201,6 +216,7 @@ def resource_pools(config):
 
 
 def make_splits(config):
+    """Создать новый manifest и quality_report; существующий каталог защищён."""
     output = Path(config['paths']['splits'])
     if output.exists():
         raise FileExistsError(f'Split уже существует: {output}; используйте его или новый путь')
@@ -208,6 +224,7 @@ def make_splits(config):
     test = scan_corpus(config['paths']['test'], config)
     if len({r['speaker'] for r in test}) != config['protocol']['official_test_speakers']:
         raise ValueError('Число test-дикторов не соответствует официальному verification-test')
+    # Делим по дикторам: новые записи знакомого диктора не заменяют независимую Validation.
     speakers = sorted({r['speaker'] for r in dev})
     random.Random(config['protocol']['split_seed']).shuffle(speakers)
     count = math.ceil(len(speakers) * config['protocol']['validation_fraction'])
@@ -220,6 +237,7 @@ def make_splits(config):
                 'trials': {'test': read_trials(config['paths']['trials'], test),
                            'validation': validation_trials(records['validation'], config['protocol']['validation_pairs_per_class'], config['protocol']['split_seed'])},
                 'conditions': conditions(config), 'plans': {}}
+    # Для каждой записи один фиксированный noise/offset/RIR, одинаковый для всех losses.
     for split, split_records in records.items():
         plans = {}
         for record in split_records:

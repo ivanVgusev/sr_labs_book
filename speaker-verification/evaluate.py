@@ -1,3 +1,9 @@
+"""Этап 4: сравнить исходную ResNet и обученные MLP на официальных Test trials.
+
+Trial задаёт пару записей и метку диктора. Cosine scores преобразуются в EER,
+ROC и AUC; результаты сохраняются отдельно от обучающих checkpoint.
+"""
+
 import argparse
 import os
 from pathlib import Path
@@ -12,6 +18,7 @@ from project import ROOT, choose_device, code_version, digest, file_hash, load_c
 
 
 def verification_metrics(labels, scores):
+    """Получить EER в долях и ROC/AUC; больший score означает same speaker."""
     labels, scores = np.asarray(labels), np.asarray(scores, dtype=np.float64)
     if labels.ndim != 1 or scores.shape != labels.shape or not len(labels):
         raise ValueError('Ожидаются непустые одномерные labels/scores одинаковой длины')
@@ -19,6 +26,7 @@ def verification_metrics(labels, scores):
         raise ValueError('Нужны оба класса 0=different, 1=same и конечные scores')
     order = np.argsort(-scores, kind='stable')
     sorted_scores, sorted_labels = scores[order], labels[order]
+    # Одинаковые scores меняют решение одновременно, чтобы ROC не зависела от порядка ties.
     ends = np.r_[np.flatnonzero(np.diff(sorted_scores)), len(scores) - 1]
     true_positive = np.r_[0, np.cumsum(sorted_labels)[ends]]
     false_positive = np.r_[0, np.cumsum(1 - sorted_labels)[ends]]
@@ -37,6 +45,7 @@ def verification_metrics(labels, scores):
 
 
 def trial_scores(ids, left_embeddings, right_embeddings, trials):
+    """Сопоставить trial-ID строкам кеша и посчитать cosine для каждой пары."""
     if len(set(ids)) != len(ids):
         raise ValueError('Повторяющиеся ID эмбеддингов')
     by_id = {identifier: index for index, identifier in enumerate(ids)}
@@ -56,6 +65,7 @@ def trial_scores(ids, left_embeddings, right_embeddings, trials):
 
 
 def transform_embeddings(model, embeddings, device, batch_size):
+    """Применить MLP батчами; model=None означает исходный baseline ResNet."""
     if model is None:
         return np.asarray(embeddings)
     transformed = np.empty(embeddings.shape, dtype=np.float32)
@@ -68,6 +78,7 @@ def transform_embeddings(model, embeddings, device, batch_size):
 
 
 def evaluate_model(store, model, trials, device, batch_size, mixed=False):
+    """Оценить одинаковые trials для clean, degraded и при mixed для clean/degraded."""
     output = {}
     clean = transform_embeddings(model, store.condition('clean'), device, batch_size)
     for condition in store.conditions:
@@ -81,6 +92,7 @@ def evaluate_model(store, model, trials, device, batch_size, mixed=False):
 
 
 def evaluate_experiment(config, experiment, mixed=True, device_name=None):
+    """Проверить всю серию checkpoint и оценить Test либо вернуть совместимую оценку."""
     if Path(experiment).name != experiment or not experiment:
         raise ValueError('experiment должен быть именем каталога')
     if not config['resnet']['source_training_verified']:
@@ -111,6 +123,7 @@ def evaluate_experiment(config, experiment, mixed=True, device_name=None):
         write_summary(config, saved, directory)
         print(f'Используется сохранённая оценка: {destination}')
         return saved
+    # Baseline проходит те же trials/условия без MLP, затем оцениваем все loss/seed.
     results['baseline'] = evaluate_model(store, None, trials, device, config['training']['validation_batch_size'], mixed)
     for name, seed in expected_runs:
         run_name = f'{name}_seed{seed}'
@@ -134,6 +147,7 @@ def evaluate_experiment(config, experiment, mixed=True, device_name=None):
 
 
 def write_summary(config, saved, directory):
+    """Сохранить EER в процентах по seeds и сводку mean/std для каждого условия."""
     import pandas as pd
     rows, individual = [], []
     results = saved['results']

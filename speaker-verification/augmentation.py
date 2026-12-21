@@ -1,3 +1,9 @@
+"""Преобразования WAV для извлечения эмбеддингов: шум с заданным SNR и RIR.
+
+Выбор файлов и смещения уже закреплён в manifest. Генератор make_views
+создаёт варианты одной записи по очереди, не сохраняя весь noisy-корпус.
+"""
+
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +23,7 @@ def check_audio(audio, minimum_rms):
 
 
 def add_noise(audio, noise, snr_db, minimum_rms=1e-6):
+    """Смешать равные по длине signal/noise, сохраняя SNR при защите от клиппинга."""
     audio = check_audio(audio, minimum_rms)
     noise = check_audio(noise, minimum_rms)
     if audio.shape != noise.shape or not np.isfinite(snr_db):
@@ -34,6 +41,7 @@ def add_noise(audio, noise, snr_db, minimum_rms=1e-6):
 
 
 def reverberate(audio, rir, minimum_rms=1e-6):
+    """Применить импульсную характеристику комнаты с сохранением длины записи."""
     audio = check_audio(audio, minimum_rms)
     rir = check_audio(rir, minimum_rms)
     rir = rir / np.linalg.norm(rir)
@@ -55,6 +63,7 @@ def read_audio(path, sample_rate, checksum):
 
 
 def make_views(record, plan, config):
+    """Выдать clean, noise по всем SNR и опциональные reverb-варианты одной записи."""
     rate = config['protocol']['sample_rate']
     minimum_rms = config['augmentation']['minimum_rms']
     audio = check_audio(read_audio(record['path'], rate, record['sha256']), minimum_rms)
@@ -62,6 +71,7 @@ def make_views(record, plan, config):
         raise ValueError('Длительность записи отличается от manifest')
     yield 'clean', audio.astype(np.float32), {}
     noise = check_audio(read_audio(plan['noise'], rate, plan['noise_sha256']), minimum_rms)
+    # Короткий шум циклически повторяется до длины речи, в том числе для musan_split.
     indices = (np.arange(len(audio)) + plan['offset']) % len(noise)
     noise = noise[indices]
     for snr in config['augmentation']['snr_db']:
