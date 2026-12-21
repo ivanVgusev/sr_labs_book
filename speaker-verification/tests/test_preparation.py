@@ -118,3 +118,117 @@ def test_parent_directory_is_not_an_experiment(prepared_config, command):
             train_run(prepared_config, '..', 'mse', 42, None, None)
         else:
             evaluate_experiment(prepared_config, '..')
+
+
+def training_records(config):
+    import math
+    import random
+    records = preparation.index_corpus(config['paths']['dev'])
+    speakers = sorted({record['speaker'] for record in records})
+    random.Random(config['protocol']['split_seed']).shuffle(speakers)
+    count = math.ceil(len(speakers) * config['protocol']['validation_fraction'])
+    return [record for record in records if record['speaker'] not in speakers[:count]]
+
+
+@pytest.mark.parametrize('different_speakers', [False, True])
+def test_duplicate_wavs_within_train_are_reported_not_rejected(prepared_config, different_speakers):
+    records = training_records(prepared_config)
+    source = records[0]
+    target = next(record for record in records[1:]
+                  if (record['speaker'] != source['speaker']) == different_speakers)
+    Path(target['path']).write_bytes(Path(source['path']).read_bytes())
+    manifest = preparation.make_splits(prepared_config)
+    preparation.load_manifest(prepared_config)
+    assert len(manifest['records']['train']) == len(records)
+    report = read_json(Path(prepared_config['paths']['splits']) / 'quality_report.json')
+    duplicates = report['duplicate_audio']['train']
+    assert duplicates['groups'] == 1
+    assert duplicates['extra_files'] == 1
+    assert duplicates['speaker_conflicts'] == int(different_speakers)
+    assert set(duplicates['examples'][0]) == {source['path'], target['path']}
+
+
+def test_failed_inspection_resumes_from_last_successful_file(prepared_config, monkeypatch, capsys):
+    original = preparation.inspect_audio
+    calls = []
+
+    def interrupted(path, *args):
+        calls.append(str(path))
+        if len(calls) == 4:
+            raise KeyboardInterrupt('test interruption')
+        return original(path, *args)
+
+    monkeypatch.setattr(preparation, 'inspect_audio', interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        preparation.scan_corpus(prepared_config['paths']['dev'], prepared_config)
+    assert len(calls) == 4
+    calls.clear()
+
+    def counted(path, *args):
+        calls.append(str(path))
+        return original(path, *args)
+
+    monkeypatch.setattr(preparation, 'inspect_audio', counted)
+    records = preparation.scan_corpus(prepared_config['paths']['dev'], prepared_config)
+    assert len(records) == 18
+    assert len(calls) == 15
+    assert 'из кеша 3' in capsys.readouterr().out
+    calls.clear()
+    assert preparation.scan_corpus(prepared_config['paths']['dev'], prepared_config) == records
+    assert not calls
+
+
+def test_inspection_cache_refreshes_only_changed_file(prepared_config, monkeypatch):
+    records = preparation.scan_corpus(prepared_config['paths']['dev'], prepared_config)
+    changed = records[0]['path']
+    sf.write(changed, np.ones(3210) * .2, 16000, subtype='FLOAT')
+    original = preparation.inspect_audio
+    calls = []
+
+    def counted(path, *args):
+        calls.append(str(path))
+        return original(path, *args)
+
+    monkeypatch.setattr(preparation, 'inspect_audio', counted)
+    updated = preparation.scan_corpus(prepared_config['paths']['dev'], prepared_config)
+    assert calls == [changed]
+    assert updated[0]['samples'] == 3210
+    assert updated[0]['sha256'] != records[0]['sha256']
+    assert updated[1:] == records[1:]
+
+
+def test_inspection_cache_respects_validation_parameters(prepared_config, monkeypatch):
+    preparation.scan_corpus(prepared_config['paths']['dev'], prepared_config)
+    prepared_config['augmentation']['minimum_rms'] = 1.
+    with pytest.raises(ValueError, match='Слишком тихая запись'):
+        preparation.scan_corpus(prepared_config['paths']['dev'], prepared_config)
+
+
+def test_late_validation_error_keeps_audio_cache(prepared_config, monkeypatch):
+    source = training_records(prepared_config)[0]['path']
+    target = sorted(Path(prepared_config['paths']['test']).glob('*/*/*.wav'))[0]
+    target.write_bytes(Path(source).read_bytes())
+    with pytest.raises(ValueError, match='Одинаковое аудио между выборками'):
+        preparation.make_splits(prepared_config)
+    assert not Path(prepared_config['paths']['splits']).exists()
+    forbid_audio_inspection(monkeypatch)
+    # Both corpora were saved before the late manifest check; no WAV needs rereading.
+    with pytest.raises(ValueError, match='Одинаковое аудио между выборками'):
+        preparation.make_splits(prepared_config)
+
+
+def test_copied_augmentation_sources_share_one_pool(prepared_config):
+    from make_splits import resource_pools
+    for kind in ['musan', 'rir']:
+        files = sorted(Path(prepared_config['paths'][kind]).rglob('*.wav'))
+        files[1].write_bytes(files[0].read_bytes())
+    manifest = preparation.make_splits(prepared_config)
+    for kind, pools in manifest['resources'].items():
+        owners = {}
+        for split, resources in pools.items():
+            for resource in resources:
+                assert owners.setdefault(resource['sha256'], split) == split
+    report = read_json(Path(prepared_config['paths']['splits']) / 'quality_report.json')
+    assert report['duplicate_resources']['noise']['extra_files'] == 1
+    assert report['duplicate_resources']['rir']['extra_files'] == 1
+    assert resource_pools(prepared_config) == manifest['resources']

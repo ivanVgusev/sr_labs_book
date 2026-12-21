@@ -5,10 +5,13 @@ Manifest связывает записи, trials и планы искажени�
 """
 
 import argparse
+import json
 import math
 import random
+import sqlite3
 import time
 from collections import Counter, defaultdict
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
@@ -52,19 +55,65 @@ def index_corpus(root):
     return records
 
 
+def file_stamp(path):
+    """Дешёвая проверка изменений: размер, timestamps, inode и файловая система."""
+    stat = Path(path).stat()
+    return json.dumps([stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino, stat.st_dev])
+
+
 def inspect_records(records, config, label):
-    """Прочитать аудио с прогрессом; исходные индексные записи не изменяются."""
+    """Сохранять результат каждого WAV; повторный запуск использует неизменённые файлы."""
     started = last_report = time.monotonic()
     print(f'{label}: проверка аудио 0/{len(records)}', flush=True)
-    inspected = []
-    for completed, record in enumerate(records, 1):
-        inspected.append({**record, **inspect_audio(
-            record['path'], config['protocol']['sample_rate'], config['augmentation']['minimum_rms'])})
-        now = time.monotonic()
-        if completed % 1000 == 0 or completed == len(records) or now - last_report >= 10:
-            print(f'{label}: {completed}/{len(records)}, прошло {now - started:.1f} с', flush=True)
-            last_report = now
+    # Кеш рядом с каталогами manifest переживает ошибку подготовки и смену имени split.
+    # Версия относится к формату/правилам проверки, а не к комментариям в Python.
+    cache_path = Path(config['paths']['splits']).parent / 'audio_checks.sqlite3'
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    parameters = digest({'version': 1, 'sample_rate': config['protocol']['sample_rate'],
+                         'minimum_rms': config['augmentation']['minimum_rms']})
+    inspected, reused = [], 0
+    with closing(sqlite3.connect(cache_path, timeout=30)) as cache:
+        cache.execute('PRAGMA journal_mode=WAL')
+        cache.execute('PRAGMA synchronous=NORMAL')
+        cache.execute('CREATE TABLE IF NOT EXISTS audio_checks ('
+                      'path TEXT, parameters TEXT, stamp TEXT, result TEXT, PRIMARY KEY(path, parameters))')
+        cache.commit()
+        for completed, record in enumerate(records, 1):
+            audio_path = str(Path(record['path']).resolve())
+            stamp = file_stamp(audio_path)
+            saved = cache.execute('SELECT stamp, result FROM audio_checks WHERE path=? AND parameters=?',
+                                  (audio_path, parameters)).fetchone()
+            if saved is not None and saved[0] == stamp:
+                info = json.loads(saved[1])
+                reused += 1
+            else:
+                info = inspect_audio(audio_path, config['protocol']['sample_rate'],
+                                     config['augmentation']['minimum_rms'])
+                if file_stamp(audio_path) != stamp:
+                    raise ValueError(f'Файл изменился во время проверки: {audio_path}')
+                cache.execute('INSERT OR REPLACE INTO audio_checks VALUES (?, ?, ?, ?)',
+                              (audio_path, parameters, stamp, json.dumps(info, allow_nan=False)))
+                # Отдельная короткая транзакция на файл сохраняется и при исключении далее.
+                # WAL/NORMAL избегает отдельного fsync на каждом из сотен тысяч файлов.
+                cache.commit()
+            inspected.append({**record, **info})
+            now = time.monotonic()
+            if completed % 1000 == 0 or completed == len(records) or now - last_report >= 10:
+                print(f'{label}: {completed}/{len(records)}, из кеша {reused}, '
+                      f'прошло {now - started:.1f} с', flush=True)
+                last_report = now
     return inspected
+
+
+def duplicate_audio_summary(records):
+    """Повторы содержимого внутри split диагностируются, а не удаляются."""
+    by_hash = defaultdict(list)
+    for record in records:
+        by_hash[record['sha256']].append(record)
+    groups = [items for items in by_hash.values() if len(items) > 1]
+    return {'groups': len(groups), 'extra_files': sum(len(items) - 1 for items in groups),
+            'speaker_conflicts': sum(len({item.get('speaker') for item in items}) > 1 for items in groups),
+            'examples': [[item['path'] for item in items[:5]] for items in groups[:5]]}
 
 
 def scan_corpus(root, config):
@@ -149,10 +198,14 @@ def validate_manifest(manifest):
         ids = [record['id'] for record in records]
         speakers = {record['speaker'] for record in records}
         hashes = [record['sha256'] for record in records]
-        if len(set(ids)) != len(ids) or len(set(hashes)) != len(hashes):
-            raise ValueError(f'Дублирующиеся записи: {split}')
-        if all_ids.intersection(ids) or all_speakers.intersection(speakers) or all_hashes.intersection(hashes):
-            raise ValueError(f'Утечка между split: {split}')
+        if len(set(ids)) != len(ids):
+            raise ValueError(f'Дублирующиеся ID записей: {split}')
+        if all_ids.intersection(ids) or all_speakers.intersection(speakers):
+            raise ValueError(f'Утечка ID/дикторов между split: {split}')
+        overlap = all_hashes.intersection(hashes)
+        if overlap:
+            examples = [record['path'] for record in records if record['sha256'] in overlap][:5]
+            raise ValueError(f'Одинаковое аудио между выборками: {split}; примеры: {examples}')
         if any(record['samples'] < 2 for record in records):
             raise ValueError(f'Пустая запись: {split}')
         all_ids.update(ids)
@@ -211,9 +264,27 @@ def load_manifest(config):
 
 def partition_resources(resources, config, rng):
     """Делить источники целиком: все фрагменты исходной записи остаются вместе."""
+    # Связываем источники с одинаковыми WAV; связь может идти через разные фрагменты.
+    # Весь связанный набор должен оказаться в одном split, без удаления копий.
+    parent = {resource['source_id']: resource['source_id'] for resource in resources}
+
+    def find(source):
+        while parent[source] != source:
+            parent[source] = parent[parent[source]]
+            source = parent[source]
+        return source
+
+    by_hash = {}
+    for resource in resources:
+        checksum = resource.get('sha256')
+        if checksum is not None:
+            source = resource['source_id']
+            other = by_hash.setdefault(checksum, source)
+            left, right = find(source), find(other)
+            parent[max(left, right)] = min(left, right)
     groups = defaultdict(list)
     for resource in resources:
-        groups[resource['source_id']].append(resource)
+        groups[find(resource['source_id'])].append(resource)
     sources = sorted(groups)
     rng.shuffle(sources)
     first = int(len(sources) * config['augmentation']['resource_fractions'][0])
@@ -258,8 +329,6 @@ def resource_pools(config, indexed=None):
     result = {}
     for kind, records in indexed.items():
         resources = inspect_records(records, config, kind)
-        if len({resource['sha256'] for resource in resources}) != len(resources):
-            raise ValueError(f'Дублирующиеся исходные ресурсы: {kind}')
         result[kind] = partition_resources(resources, config, rng)
     return result
 
@@ -296,7 +365,7 @@ def make_splits(config):
                 'official_trials_sha256': file_hash(config['paths']['trials']),
                 'trials': {'test': official_trials, 'validation': generated_trials},
                 'conditions': conditions(config)}
-    # Утечки и дубли речи выявляем до чтения большого пула аугментаций.
+    # Между выборками копии аудио недопустимы; внутри split они остаются в отчёте.
     validate_manifest(manifest)
     manifest['resources'] = resource_pools(config, indexed_resources)
     manifest['plans'] = {}
@@ -322,6 +391,10 @@ def make_splits(config):
                       'samples': sum(r['samples'] for r in items)} for split, items in records.items()}
     report['trials'] = {split: dict(Counter(t['label'] for t in trials)) for split, trials in manifest['trials'].items()}
     report['official_trial_summary'] = trial_summary(official_trials)
+    report['duplicate_audio'] = {split: duplicate_audio_summary(items) for split, items in records.items()}
+    report['duplicate_resources'] = {kind: duplicate_audio_summary(
+        [resource for items in pools.values() for resource in items])
+        for kind, pools in manifest['resources'].items()}
     write_json(output / 'quality_report.json', report)
     print(report)
     return manifest
