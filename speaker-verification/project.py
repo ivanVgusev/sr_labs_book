@@ -74,15 +74,22 @@ def load_config(path=ROOT / 'config.yaml'):
         raise ValueError('validation_fraction должна лежать между 0 и 1')
     if len(set(config['training']['seeds'])) < 3:
         raise ValueError('Требуется минимум три разных training seeds')
+    if len(set(config['training']['seeds'])) != len(config['training']['seeds']):
+        raise ValueError('Training seeds не должны повторяться')
     if any(not isinstance(seed, int) or not 0 <= seed < 2**32 for seed in config['training']['seeds']):
         raise ValueError('Seeds должны быть целыми числами в [0, 2**32)')
     snrs = config['augmentation']['snr_db']
     if not snrs or len(set(snrs)) != len(snrs) or not all(math.isfinite(value) for value in snrs):
         raise ValueError('Требуются различные конечные SNR')
+    if len(set(conditions(config))) != len(conditions(config)):
+        raise ValueError('Значения SNR образуют одинаковые имена условий; увеличьте различие значений')
     if not math.isfinite(config['training']['learning_rate']) or config['training']['learning_rate'] <= 0:
         raise ValueError('learning_rate должен быть конечным и положительным')
     if not math.isfinite(config['loss']['epsilon']) or config['loss']['epsilon'] <= 0 or any(not math.isfinite(a) or a <= 0 for a in config['loss']['alphas']):
         raise ValueError('Некорректные epsilon или alpha')
+    alpha_names = [f'alpha_{alpha:g}' for alpha in config['loss']['alphas']]
+    if len(set(alpha_names)) != len(alpha_names):
+        raise ValueError('Значения alpha образуют одинаковые имена запусков')
     fractions = config['augmentation']['resource_fractions']
     if len(fractions) != 3 or min(fractions) <= 0 or not np.isclose(sum(fractions), 1):
         raise ValueError('Требуются три положительные доли ресурсов с суммой 1')

@@ -199,3 +199,22 @@ def test_extraction_resume_and_corruption(prepared_config, monkeypatch):
         stream.write(b'bad!')
     with pytest.raises(ValueError, match='Повреждён кеш'):
         EmbeddingStore(prepared_config, 'train')
+
+
+@pytest.mark.parametrize('changed', ['code', 'data', 'missing_best'])
+def test_completed_resume_checks_compatibility(cached_config, monkeypatch, changed):
+    import train
+    config = cached_config
+    config['training']['epochs'] = 1
+    train_store = EmbeddingStore(config, 'train')
+    validation_store = EmbeddingStore(config, 'validation')
+    train_run(config, 'completed', 'mse', 42, train_store, validation_store)
+    if changed == 'code':
+        monkeypatch.setattr(train, 'code_version', lambda: 'changed-code')
+    elif changed == 'data':
+        train_store.fingerprint = 'changed-data'
+    else:
+        (Path(config['paths']['checkpoints']) / 'completed/mse_seed42/best.pt').unlink()
+    error = FileNotFoundError if changed == 'missing_best' else ValueError
+    with pytest.raises(error):
+        train_run(config, 'completed', 'mse', 42, train_store, validation_store, resume=True)

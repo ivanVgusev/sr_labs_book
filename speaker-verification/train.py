@@ -30,14 +30,22 @@ def save_checkpoint(path, checkpoint):
     os.replace(temporary, path)
 
 
+def validate_resume(checkpoint, config, data_signature, extraction):
+    """Проверять совместимость и для продолжаемых, и для уже завершённых запусков."""
+    if (checkpoint['config'] != config or checkpoint['data'] != data_signature
+            or checkpoint['code_version'] != code_version() or checkpoint['extraction'] != extraction):
+        raise ValueError('Невозможно возобновить: изменились код, данные или конфигурация')
+
+
 def train_run(config, experiment, loss_name, seed, train_store, validation_store, resume=False):
     """Обучить одну MLP; resume восстанавливает последнюю завершённую эпоху."""
-    if Path(experiment).name != experiment or not experiment:
+    if Path(experiment).name != experiment or not experiment or experiment in {'.', '..'}:
         raise ValueError('experiment должен быть именем каталога')
     if loss_name not in configurations(config) or seed not in config['training']['seeds']:
         raise ValueError('Loss/seed отсутствуют в конфигурации')
     if train_store.metadata['signature'] != validation_store.metadata['signature']:
         raise ValueError('Train/Validation получены разными extraction-конфигурациями')
+    data_signature = {'train': train_store.fingerprint, 'validation': validation_store.fingerprint}
     run = Path(config['paths']['checkpoints']) / experiment / f'{loss_name}_seed{seed}'
     if run.exists() and not resume:
         raise FileExistsError(f'Запуск уже существует: {run}; используйте --resume или новый experiment')
@@ -55,6 +63,10 @@ def train_run(config, experiment, loss_name, seed, train_store, validation_store
             write_json(config_path, config)
         status_path = run / 'status.json'
         if resume and status_path.exists() and read_json(status_path)['state'] == 'completed':
+            checkpoint = torch.load(run / 'last.pt', map_location='cpu', weights_only=True)
+            validate_resume(checkpoint, config, data_signature, train_store.metadata['signature'])
+            if not (run / 'best.pt').is_file():
+                raise FileNotFoundError(f'Нет best.pt завершённого запуска: {run}')
             print(f'Завершённый запуск пропущен: {run.name}')
             return
         seed_everything(seed)
@@ -64,13 +76,11 @@ def train_run(config, experiment, loss_name, seed, train_store, validation_store
         history, best_eer, best_epoch, stale, first_epoch = [], float('inf'), -1, 0, 0
         best_model = None
         last_path = run / 'last.pt'
-        data_signature = {'train': train_store.fingerprint, 'validation': validation_store.fingerprint}
         # Resume допустим только при тех же коде, данных и конфигурации.
         # Восстанавливаем также optimizer и счётчик early stopping, а не только веса MLP.
         if resume and last_path.exists():
             checkpoint = torch.load(last_path, map_location='cpu', weights_only=True)
-            if checkpoint['config'] != config or checkpoint['data'] != data_signature or checkpoint['code_version'] != code_version() or checkpoint['extraction'] != train_store.metadata['signature']:
-                raise ValueError('Невозможно возобновить: изменились код, данные или конфигурация')
+            validate_resume(checkpoint, config, data_signature, train_store.metadata['signature'])
             model.load_state_dict(checkpoint['model'], strict=True)
             optimizer.load_state_dict(checkpoint['optimizer'])
             history = checkpoint['history']

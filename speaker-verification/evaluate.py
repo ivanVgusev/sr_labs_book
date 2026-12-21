@@ -93,7 +93,7 @@ def evaluate_model(store, model, trials, device, batch_size, mixed=False):
 
 def evaluate_experiment(config, experiment, mixed=True, device_name=None):
     """Проверить всю серию checkpoint и оценить Test либо вернуть совместимую оценку."""
-    if Path(experiment).name != experiment or not experiment:
+    if Path(experiment).name != experiment or not experiment or experiment in {'.', '..'}:
         raise ValueError('experiment должен быть именем каталога')
     if not config['resnet']['source_training_verified']:
         raise ValueError('Перед финальным Test подтвердите training provenance ResNet и установите source_training_verified: true')
