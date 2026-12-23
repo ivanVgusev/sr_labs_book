@@ -48,6 +48,7 @@ class ExtractionResumeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             config = {'paths': {'embeddings': str(root / 'cache')},
+                      'protocol': {'split_seed': 42},
                       'augmentation': {'snr_db': [0], 'reverb': False}}
             metadata = {'revision': 'fixture'}
             with patch.object(extract, 'load_manifest', return_value=manifest), \

@@ -18,7 +18,7 @@ sys.path.insert(0, str(PIPELINE))
 
 from augmentation import make_views
 from make_splits import load_manifest
-from project import conditions, file_hash, read_json, require_space, write_json
+from project import conditions, file_hash, read_json, require_space, seed_everything, write_json
 
 REPO_ID = 'speechbrain/spkrec-xvect-voxceleb'
 MODEL_FILES = ('hyperparams.yaml', 'embedding_model.ckpt', 'mean_var_norm_emb.ckpt',
@@ -65,7 +65,7 @@ def load_encoder(snapshot, device):
     encoder = EncoderClassifier.from_hparams(source=str(snapshot),
                                              savedir=str(ROOT / 'models' / 'speechbrain'),
                                              run_opts={'device': str(device)})
-    return encoder
+    return encoder.eval()
 
 
 def embedding(encoder, audio, device):
@@ -174,6 +174,7 @@ def extract_split(config, split, snapshot, model_metadata, device):
         previous = journal_path.read_text().splitlines()[:completed] if journal_path.exists() else []
         if len(previous) != completed:
             raise ValueError(f'Журнал короче подтверждённого прогресса: {journal_path}')
+        seed_everything(config['protocol']['split_seed'])
         encoder = load_encoder(snapshot, device)
         started = time.monotonic()
         with journal_path.open('w') as journal:
