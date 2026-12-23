@@ -14,6 +14,16 @@ spec.loader.exec_module(extract)
 
 
 class ExtractionResumeTest(unittest.TestCase):
+    def test_manifest_uses_original_paths(self):
+        config = {'paths': {'splits': '/original/splits', 'embeddings': '/separate/cache'},
+                  'xvector': {'preparation_paths': {'splits': '/original/splits',
+                                                    'embeddings': '/original/cache'}}}
+        with patch.object(extract, 'load_manifest', side_effect=lambda value: value['paths']) as loader:
+            paths = extract.load_experiment_manifest(config)
+        self.assertEqual(paths['embeddings'], '/original/cache')
+        self.assertEqual(config['paths']['embeddings'], '/separate/cache')
+        loader.assert_called_once()
+
     def test_repeats_only_unconfirmed_record(self):
         records = [{'id': 'first'}, {'id': 'second'}]
         manifest = {'fingerprint': 'fixture', 'records': {'train': records},

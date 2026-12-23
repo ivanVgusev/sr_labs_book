@@ -26,6 +26,15 @@ MODEL_FILES = ('hyperparams.yaml', 'embedding_model.ckpt', 'mean_var_norm_emb.ck
 DIMENSION = 512
 
 
+def load_experiment_manifest(config):
+    preparation_paths = config.get('xvector', {}).get('preparation_paths')
+    if preparation_paths is None:
+        return load_manifest(config)
+    preparation_config = dict(config)
+    preparation_config['paths'] = dict(preparation_paths)
+    return load_manifest(preparation_config)
+
+
 def prepare_model():
     """Скачать один снимок модели и зафиксировать его commit и хеши файлов."""
     from huggingface_hub import snapshot_download
@@ -86,7 +95,7 @@ class XVectorStore:
     """Проверенный кеш с интерфейсом для существующего обучения и оценки."""
 
     def __init__(self, config, split, model_metadata):
-        self.manifest = load_manifest(config)
+        self.manifest = load_experiment_manifest(config)
         directory = Path(config['paths']['embeddings']) / split
         self.metadata = read_json(directory / 'metadata.json')
         expected = extraction_signature(config, self.manifest, model_metadata)
@@ -119,7 +128,7 @@ def extract_split(config, split, snapshot, model_metadata, device):
     """Повторять только последнюю неподтверждённую запись."""
     if split not in {'train', 'validation', 'test'}:
         raise ValueError(f'Неизвестный split: {split}')
-    manifest = load_manifest(config)
+    manifest = load_experiment_manifest(config)
     signature = extraction_signature(config, manifest, model_metadata)
     directory = Path(config['paths']['embeddings']) / split
     directory.parent.mkdir(parents=True, exist_ok=True)

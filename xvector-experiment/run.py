@@ -25,13 +25,15 @@ def experiment_config(config_path, model_metadata, snapshot):
     config = load_config(config_path)
     if config['protocol']['sample_rate'] != 16000 or config['resnet']['dimension'] != DIMENSION:
         raise ValueError('x-vector требует 16 kHz и 512-мерные эмбеддинги')
+    preparation_paths = dict(config['paths'])
     config['paths']['embeddings'] = str(ROOT / 'cache')
     config['paths']['checkpoints'] = str(ROOT / 'checkpoints')
     config['paths']['results'] = str(ROOT / 'results')
     config['paths']['weights'] = str(snapshot / 'embedding_model.ckpt')
     config['resnet']['backend'] = 'speechbrain_xvector'
     config['loss']['alphas'] = [0.25]
-    config['xvector'] = {'model': model_metadata, 'run_sha256': file_hash(__file__),
+    config['xvector'] = {'model': model_metadata, 'preparation_paths': preparation_paths,
+                         'run_sha256': file_hash(__file__),
                          'extract_sha256': file_hash(ROOT / 'extract.py')}
     return config
 
