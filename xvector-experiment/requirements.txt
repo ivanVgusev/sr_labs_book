@@ -1,0 +1,2 @@
+speechbrain==1.1.2
+huggingface_hub==0.36.0

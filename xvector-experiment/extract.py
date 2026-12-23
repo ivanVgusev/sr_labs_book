@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -17,7 +18,7 @@ sys.path.insert(0, str(PIPELINE))
 
 from augmentation import make_views
 from make_splits import load_manifest
-from project import conditions, file_hash, read_json, write_json
+from project import conditions, file_hash, read_json, require_space, write_json
 
 REPO_ID = 'speechbrain/spkrec-xvect-voxceleb'
 MODEL_FILES = ('hyperparams.yaml', 'embedding_model.ckpt', 'mean_var_norm_emb.ckpt',
@@ -137,25 +138,35 @@ def extract_split(config, split, snapshot, model_metadata, device):
         shape = (len(records), len(names), DIMENSION)
         progress_path = directory / 'progress.json'
         if directory.exists():
+            if not progress_path.exists():
+                if any(directory.iterdir()):
+                    raise ValueError(f'Нет прогресса для существующего кеша: {directory}')
+                write_json(progress_path, {'signature': signature, 'completed': 0})
             progress = read_json(progress_path)
             if progress['signature'] != signature:
                 raise ValueError(f'Незавершённый кеш несовместим: {directory}')
             completed = progress['completed']
             if not isinstance(completed, int) or not 0 <= completed <= len(records):
                 raise ValueError(f'Неверный счётчик прогресса: {directory}')
-            output = np.load(directory / 'embeddings.npy', mmap_mode='r+')
+            embeddings_path = directory / 'embeddings.npy'
+            if completed == 0 and not embeddings_path.exists():
+                output = np.lib.format.open_memmap(embeddings_path, mode='w+', dtype=np.float32, shape=shape)
+            else:
+                output = np.load(embeddings_path, mmap_mode='r+')
             if output.shape != shape or output.dtype != np.float32:
                 raise ValueError(f'Неверная форма незавершённого кеша: {directory}')
         else:
+            require_space(directory.parent, int(np.prod(shape)) * 4 + 16 * 1024 * 1024)
             directory.mkdir()
+            write_json(progress_path, {'signature': signature, 'completed': 0})
             completed = 0
             output = np.lib.format.open_memmap(directory / 'embeddings.npy', mode='w+', dtype=np.float32, shape=shape)
-            write_json(progress_path, {'signature': signature, 'completed': 0})
         journal_path = directory / 'augmentation.jsonl'
         previous = journal_path.read_text().splitlines()[:completed] if journal_path.exists() else []
         if len(previous) != completed:
             raise ValueError(f'Журнал короче подтверждённого прогресса: {journal_path}')
         encoder = load_encoder(snapshot, device)
+        started = time.monotonic()
         with journal_path.open('w') as journal:
             for line in previous:
                 journal.write(line + '\n')
@@ -175,7 +186,10 @@ def extract_split(config, split, snapshot, model_metadata, device):
                 os.fsync(journal.fileno())
                 write_json(progress_path, {'signature': signature, 'completed': index + 1}, replace=True)
                 if (index + 1) % 100 == 0 or index + 1 == len(records):
-                    print(f'{split}: {index + 1}/{len(records)}', flush=True)
+                    processed = index + 1 - completed
+                    elapsed = time.monotonic() - started
+                    remaining_hours = (len(records) - index - 1) * elapsed / max(processed, 1) / 3600
+                    print(f'{split}: {index + 1}/{len(records)}, оценка остатка {remaining_hours:.1f} ч', flush=True)
         write_json(directory / 'metadata.json',
                    {'signature': signature, 'ids': [record['id'] for record in records],
                     'conditions': names, 'shape': list(shape),

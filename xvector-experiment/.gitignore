@@ -1,0 +1,8 @@
+/models/
+/cache/
+/checkpoints/
+/results/
+/logs/
+/.*.lock
+/__pycache__/
+/tests/__pycache__/
