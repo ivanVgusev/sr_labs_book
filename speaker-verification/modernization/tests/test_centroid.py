@@ -10,7 +10,8 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from modernization import finetune
-from modernization.centroid import SpeakerTargets
+from losses import vmf_pl_loss
+from modernization.centroid import CentroidLoss, SpeakerTargets
 from modernization.common import HERE, read_json
 from fixtures import fixture
 from modernization.run import execute, parse_args
@@ -23,9 +24,38 @@ class CentroidTest(unittest.TestCase):
             labels = np.array([0, 0, 0, 1])
             clean = np.eye(4, dtype='float32')
 
-        targets = SpeakerTargets(Data())
+        targets = SpeakerTargets(Data(), [{'sha256': str(index)} for index in range(4)])
         np.testing.assert_array_equal(targets.others(np.array([0, 2, 3])),
                                       [[0, .5, .5, 0], [.5, .5, 0, 0], [0, 0, 0, 1]])
+
+    def test_excludes_copies_with_distinct_ids_and_falls_back_if_nothing_remains(self):
+        class Data:
+            speakers = ['a', 'b']
+            labels = np.array([0, 0, 0, 1, 1])
+            clean = np.array([[1, 0], [1, 0], [0, 1], [-1, 0], [-1, 0]], dtype='float32')
+
+        records = [{'id': str(index), 'sha256': checksum}
+                   for index, checksum in enumerate(['copy', 'copy', 'other', 'copy', 'copy'])]
+        targets = SpeakerTargets(Data(), records)
+        np.testing.assert_array_equal(targets.others(np.arange(5)),
+                                      [[0, 1], [0, 1], [1, 0], [-1, 0], [-1, 0]])
+
+    def test_zero_mix_uses_the_clean_vector(self):
+        class Data:
+            speakers = ['a']
+            labels = np.zeros(3, dtype=np.int64)
+            clean = np.array([[1, 0], [-1, 0], [-1, 0]], dtype='float32')
+
+        data = Data()
+        targets = SpeakerTargets(data, [{'sha256': str(index)} for index in range(3)])
+        objective = CentroidLoss(1e-6, targets)
+        clean = torch.from_numpy(data.clean)
+        noisy = torch.tensor([[0., 1.], [1., 0.], [0., -1.]])
+        noisy.requires_grad_()
+        actual = objective(torch.nn.Identity(), noisy, clean, np.arange(3), torch.zeros(3))
+        torch.testing.assert_close(actual, vmf_pl_loss(noisy, clean, 1e-6))
+        actual.backward()
+        self.assertTrue(torch.isfinite(noisy.grad).all())
 
     def test_resume_replays_incomplete_epoch_and_matches_continuous_training(self):
         torch.set_num_threads(2)
