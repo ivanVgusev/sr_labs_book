@@ -4,8 +4,8 @@ import numpy as np
 import torch
 from torch.nn.functional import normalize
 
-from common import file_hash
-from finetune import Reconstruction, run_finetune
+from modernization.common import file_hash
+from modernization.finetune import Reconstruction, run_finetune
 from losses import vmf_pl_loss
 
 

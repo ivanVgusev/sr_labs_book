@@ -4,7 +4,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from common import (HERE, Trials, cached_value, embed, ensure_compatible_caches, file_hash,
+from modernization.common import (HERE, Trials, cached_value, embed, ensure_compatible_caches, file_hash,
                     report, runtime_signature, store_signature, test_metrics)
 from losses import vmf_pl_loss
 from project import require_space, seed_everything

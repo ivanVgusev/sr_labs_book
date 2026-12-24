@@ -7,13 +7,13 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-import finetune
-from centroid import SpeakerTargets
-from common import HERE, read_json
+from modernization import finetune
+from modernization.centroid import SpeakerTargets
+from modernization.common import HERE, read_json
 from fixtures import fixture
-from run import execute, parse_args
+from modernization.run import execute, parse_args
 
 
 class CentroidTest(unittest.TestCase):

@@ -4,7 +4,7 @@ import statistics
 
 import numpy as np
 
-from common import (HERE, Trials, cached_value, embed, ensure_compatible_caches, file_hash,
+from modernization.common import (HERE, Trials, cached_value, embed, ensure_compatible_caches, file_hash,
                     report, runtime_signature, store_signature, test_metrics)
 
 WEIGHTS = (0.0, 0.1, 0.25, 0.5, 1.0)

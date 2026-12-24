@@ -7,7 +7,7 @@ import numpy as np
 import torch
 import yaml
 
-from common import PIPELINE, digest, file_hash
+from modernization.common import PIPELINE, digest, file_hash
 from extract_embeddings import extraction_signature
 from model import EnhancementMLP
 from project import code_version, conditions, load_config, write_json

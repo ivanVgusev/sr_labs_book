@@ -17,7 +17,6 @@ import torch
 
 HERE = Path(__file__).resolve().parent
 PIPELINE = HERE.parent
-sys.path.insert(0, str(PIPELINE))
 
 from dataset import EmbeddingStore
 from evaluate import transform_embeddings, verification_metrics
