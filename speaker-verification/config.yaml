@@ -30,7 +30,7 @@ resnet:
   encoder: ASP
   n_mels: 64
   maximum_seconds: null
-  source_training_verified: false
+  source_training_verified: true
 model:
   blocks: 3
   hidden_multiplier: 2
