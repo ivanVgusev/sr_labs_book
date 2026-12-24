@@ -29,3 +29,13 @@ bash ../xvector-experiment/run.sh
 - `results/xvector-alpha-v1/comparison.csv`: x-vector и ранее полученная ResNet, если её сводка доступна по пути `speaker-verification/results/vox1-alpha-v1/summary.csv`.
 
 Существующие кеши, checkpoint и результаты ResNet скрипт не изменяет. Новое имя запуска задаётся через `--experiment имя`, но для корректного сравнения используйте неизменённые модель и конфигурацию после старта. Не используйте Test для выбора loss или гиперпараметров.
+
+## Дозапуск полной сетки loss
+
+Первый запуск проверял `MSE`, `vmf` и `alpha_0.25`. Для полного сравнения с ResNet добавлены `alpha_0.5` и `alpha_0.75`, каждый по трём seed. После получения этого обновления на сервере выполните из `speaker-verification` с активированным `.venv`:
+
+```bash
+bash ../xvector-experiment/run_full.sh
+```
+
+Команда использует уже скачанную модель и готовые train/validation/test эмбеддинги. Сеть и повторное извлечение аудио не требуются. Готовые девять checkpoint не изменяются; шесть новых запусков поддерживают resume с последней завершённой эпохи. Итог всех пяти loss записывается отдельно в `xvector-experiment/results/xvector-alpha-full-v1/`, включая `summary.csv`, `individual.csv`, `evaluation.json` и `comparison.csv`. Предыдущие результаты `xvector-alpha-v1` сохраняются. Повтор той же команды пропускает завершённые этапы.
