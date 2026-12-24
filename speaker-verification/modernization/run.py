@@ -47,42 +47,15 @@ def parse_args():
     return args
 
 
-def run_stage(run, name, action, lock_name):
+def run_stage(run, name, action):
     directory = run.results / name
-    with ExitStack() as stack:
-        stack.enter_context(locked(run.results, lock_name))
-        if lock_name == 'training' and run.checkpoints != run.results:
-            stack.enter_context(locked(run.checkpoints, lock_name))
-        beat = stack.enter_context(Heartbeat(directory / 'heartbeat.json', run.args.heartbeat_seconds))
+    with Heartbeat(directory / 'heartbeat.json', run.args.heartbeat_seconds) as beat:
         action(run, directory, beat)
 
 
-def execute(args):
-    checked_name(args.output_name)
-    checked_name(args.source_experiment)
-    if args.output_name == args.source_experiment:
-        raise ValueError('Для новых результатов нужно отдельное имя --output-name')
-    config = load_config(args.config)
-    if args.stage == 'status':
-        status(Path(config['paths']['results']) / args.output_name)
-        return
-    if args.seeds and (len(set(args.seeds)) != len(args.seeds)
-                      or not set(args.seeds).issubset(config['training']['seeds'])):
-        raise ValueError('Укажите разные seed из конфигурации исходного эксперимента')
-    if not config['resnet']['source_training_verified']:
-        raise ValueError('Перед Test требуется подтверждение происхождения лабораторных весов')
-    os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
-    torch.set_num_threads(args.cpu_threads)
-    if args.stage in {'shrink', 'all'}:
-        device_name = 'cpu' if args.device == 'auto' else args.device
-        run_stage(Run(config, args, choose_device(device_name)), 'shrink', run_shrink, 'shrink')
-    if args.stage in {'centroid', 'aam', 'all'}:
-        run = Run(config, args, choose_device(args.device))
-        if args.stage in {'centroid', 'all'}:
-            run_stage(run, 'centroid', run_centroid, 'training')
-        if args.stage in {'aam', 'all'}:
-            run_stage(run, 'aam', run_aam, 'training')
-    if args.stage == 'all':
+def compare(run):
+    with Heartbeat(run.results / 'comparison' / 'heartbeat.json', run.args.heartbeat_seconds) as beat:
+        beat.update('Сборка comparison.csv')
         with locked(run.results, 'comparison'):
             rows = []
             for name in ('shrink', 'centroid', 'aam'):
@@ -91,6 +64,45 @@ def execute(args):
             destination = run.results / 'comparison.csv'
             atomic_csv(destination, rows)
             print(f'Общее сравнение: {destination}', flush=True)
+
+
+def execute(args):
+    checked_name(args.output_name)
+    checked_name(args.source_experiment)
+    if args.output_name == args.source_experiment:
+        raise ValueError('Для новых результатов нужно отдельное имя --output-name')
+    config = load_config(args.config)
+    results = Path(config['paths']['results']) / args.output_name
+    if args.stage == 'status':
+        status(results)
+        return
+    if args.seeds and (len(set(args.seeds)) != len(args.seeds)
+                      or not set(args.seeds).issubset(config['training']['seeds'])):
+        raise ValueError('Укажите разные seed из конфигурации исходного эксперимента')
+    if not config['resnet']['source_training_verified']:
+        raise ValueError('Перед Test требуется подтверждение происхождения лабораторных весов')
+    os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
+    torch.set_num_threads(args.cpu_threads)
+    needs_shrink = args.stage in {'shrink', 'all'}
+    needs_training = args.stage in {'centroid', 'aam', 'all'}
+    # all удерживает блокировки входных таблиц до публикации сравнения.
+    with ExitStack() as stack:
+        if needs_shrink:
+            stack.enter_context(locked(results, 'shrink'))
+        if needs_training:
+            stack.enter_context(locked(results, 'training'))
+            run = Run(config, args, choose_device(args.device))
+            if run.checkpoints != results:
+                stack.enter_context(locked(run.checkpoints, 'training'))
+        if needs_shrink:
+            device_name = 'cpu' if args.device == 'auto' else args.device
+            run_stage(Run(config, args, choose_device(device_name)), 'shrink', run_shrink)
+        if args.stage in {'centroid', 'all'}:
+            run_stage(run, 'centroid', run_centroid)
+        if args.stage in {'aam', 'all'}:
+            run_stage(run, 'aam', run_aam)
+        if args.stage == 'all':
+            compare(run)
 
 
 if __name__ == '__main__':
