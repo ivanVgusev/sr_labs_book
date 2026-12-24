@@ -1,0 +1,67 @@
+"""Запуск экспериментов по модернизации vMF MLP."""
+
+import argparse
+import os
+import signal
+from pathlib import Path
+
+import torch
+
+from common import PIPELINE, Heartbeat, Run, checked_name, locked, status
+from project import choose_device, load_config
+from shrink import run_shrink
+
+
+def stop(signum, frame):
+    raise KeyboardInterrupt('получен SIGTERM')
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('stage', choices=['shrink', 'all', 'status'])
+    parser.add_argument('--config', type=Path, default=PIPELINE / 'config.yaml')
+    parser.add_argument('--source-experiment', default='vox1-alpha-v1')
+    parser.add_argument('--output-name', default='modernization-v1')
+    parser.add_argument('--device', choices=['auto', 'cpu', 'cuda'], default='auto')
+    parser.add_argument('--seeds', type=int, nargs='+')
+    parser.add_argument('--heartbeat-seconds', type=int, default=30)
+    parser.add_argument('--cpu-threads', type=int, default=2)
+    args = parser.parse_args()
+    if args.heartbeat_seconds < 1 or args.cpu_threads < 1:
+        parser.error('Интервал heartbeat и число CPU потоков должны быть положительными')
+    return args
+
+
+def run_stage(run, name, action, lock_name):
+    directory = run.results / name
+    with locked(run.results, lock_name), Heartbeat(directory / 'heartbeat.json', run.args.heartbeat_seconds) as beat:
+        action(run, directory, beat)
+
+
+def execute(args):
+    checked_name(args.output_name)
+    checked_name(args.source_experiment)
+    if args.output_name == args.source_experiment:
+        raise ValueError('Для новых результатов нужно отдельное имя --output-name')
+    config = load_config(args.config)
+    if args.stage == 'status':
+        status(Path(config['paths']['results']) / args.output_name)
+        return
+    if args.seeds and (len(set(args.seeds)) != len(args.seeds)
+                      or not set(args.seeds).issubset(config['training']['seeds'])):
+        raise ValueError('Укажите разные seed из конфигурации исходного эксперимента')
+    if not config['resnet']['source_training_verified']:
+        raise ValueError('Перед Test требуется подтверждение происхождения лабораторных весов')
+    os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
+    torch.set_num_threads(args.cpu_threads)
+    device_name = 'cpu' if args.stage == 'shrink' and args.device == 'auto' else args.device
+    run = Run(config, args, choose_device(device_name))
+    run_stage(run, 'shrink', run_shrink, 'shrink')
+
+
+if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        execute(parse_args())
+    except KeyboardInterrupt:
+        raise SystemExit('Прогон прерван. Повторите ту же команду для продолжения.') from None
